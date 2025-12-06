@@ -84,10 +84,10 @@ resource "google_project_service_identity" "iap_sa" {
 }
 
 resource "google_iap_web_iam_member" "initial_user_iap_access" {
-  count      = var.use_lb && var.initial_user != null ? 1 : 0
-  role       = "roles/iap.httpsResourceAccessor"
-  member     = "user:${var.initial_user}"
-  depends_on = [null_resource.sleep]
+  for_each = toset(local.iap_user_list)
+  role     = "roles/iap.httpsResourceAccessor"
+  member   = "user:${each.key}"
+  depends_on = [ module.project-services ]
 }
 
 resource "google_cloud_run_service_iam_member" "iap_cloudrun_access" {
@@ -117,7 +117,9 @@ module "lb-http" {
         }
       ]
       iap_config = {
-        enable = true
+        enable               = true
+        oauth2_client_id     = var.iap_oauth_client_id
+        oauth2_client_secret = var.iap_oauth_client_secret
       }
       log_config = {
         enable = true
@@ -151,7 +153,7 @@ locals {
   asset_bucket_name = "creative-studio-${var.project_id}-assets"
   creative_studio_env_vars = {
     PROJECT_ID            = var.project_id
-    LOCATION              = var.region
+    LOCATION              = var.location
     MODEL_ID              = var.model_id
     VEO_MODEL_ID          = var.veo_model_id
     VEO_EXP_MODEL_ID      = var.veo_exp_model_id
@@ -165,6 +167,7 @@ locals {
     GENMEDIA_FIREBASE_DB  = google_firestore_database.create_studio_asset_metadata.name
     SERVICE_ACCOUNT_EMAIL = google_service_account.creative_studio.email
     EDIT_IMAGES_ENABLED   = var.edit_images_enabled
+    USE_MEDIA_PROXY       = var.use_media_proxy
   }
 
   deployed_domain = var.use_lb ? ["https://${var.domain}"] : google_cloud_run_v2_service.creative_studio.urls
@@ -189,8 +192,8 @@ resource "google_cloud_run_v2_service" "creative_studio" {
       image = var.initial_container_image
       resources {
         limits = {
-          cpu    = "1000m"
-          memory = "1024Mi"
+          cpu    = "2000m"
+          memory = "4096Mi"
         }
       }
       dynamic "env" {
@@ -207,13 +210,34 @@ resource "google_cloud_run_v2_service" "creative_studio" {
     }
   }
   lifecycle {
-    ignore_changes = [template[0].containers[0].image, client, client_version]
+    ignore_changes = [ template[0].containers[0].image, client ]
   }
   depends_on = [
     google_service_account_iam_member.build_act_as_creative_studio,
     google_project_iam_member.build_logs_writer,
     null_resource.sleep
   ]
+}
+
+
+locals {
+  invoker_user_list = !var.use_lb ? distinct(compact(concat(
+    var.initial_user != null ? [var.initial_user] : [],
+    var.initial_users
+  ))) : []
+  iap_user_list = var.use_lb ? distinct(compact(concat(
+    var.initial_user != null ? [var.initial_user] : [],
+    var.initial_users
+  ))) : []
+}
+
+resource "google_cloud_run_service_iam_member" "initial_user_invokers" {
+  for_each = toset(local.invoker_user_list)
+  location = google_cloud_run_v2_service.creative_studio.location
+  project  = google_cloud_run_v2_service.creative_studio.project
+  service  = google_cloud_run_v2_service.creative_studio.name
+  role     = "roles/run.invoker"
+  member   = "user:${each.key}"
 }
 
 /* There are times when Vertex service account is not automatically provisioned, creating explicitly to be sure */
@@ -248,10 +272,16 @@ resource "google_storage_bucket" "assets" {
   }
 }
 
+moved {
+  from = module.creative_studio_asset_bucket.google_storage_bucket.buckets["creative-studio-generative-bazaar-001-assets"]
+  to   = google_storage_bucket.assets
+}
+
 resource "google_storage_bucket_iam_member" "admins" {
-  bucket = google_storage_bucket.assets.name
-  role   = "roles/storage.objectAdmin"
-  member = "user:${var.initial_user}"
+  for_each = toset(var.initial_users)
+  bucket   = google_storage_bucket.assets.name
+  role     = "roles/storage.objectAdmin"
+  member   = "user:${each.key}"
 }
 
 resource "google_storage_bucket_iam_member" "creators" {
@@ -277,6 +307,8 @@ resource "google_storage_bucket_iam_member" "sa_object_user" {
   role   = "roles/storage.objectUser"
   member = google_service_account.creative_studio.member
 }
+
+
 
 resource "google_project_iam_member" "creative_studio_sa_token_creator" {
   project = var.project_id
@@ -383,6 +415,12 @@ resource "google_project_iam_member" "creative_studio_vertex_access" {
   member  = google_service_account.creative_studio.member
 }
 
+resource "google_project_iam_member" "creative_studio_service_usage_consumer" {
+  project = var.project_id
+  role    = "roles/serviceusage.serviceUsageConsumer"
+  member  = google_service_account.creative_studio.member
+}
+
 /********************************************
 *  Build time Resources Section
 *********************************************/
@@ -414,13 +452,13 @@ module "source_bucket" {
   }
   set_admin_roles          = true
   bucket_admins            = {}
-  admins                   = ["user:${var.initial_user}"]
+  admins                   = var.initial_user != null ? [ "user:${var.initial_user}" ] : (length(var.initial_users) > 0 ? [ "user:${var.initial_users[0]}" ] : [])
   set_creator_roles        = true
   bucket_creators          = {}
-  creators                 = [google_service_account.cloudbuild.member]
+  creators                 = [ google_service_account.cloudbuild.member ]
   set_viewer_roles         = true
   bucket_viewers           = {}
-  viewers                  = [google_service_account.cloudbuild.member]
+  viewers                  = [ google_service_account.cloudbuild.member ]
   public_access_prevention = "enforced"
   depends_on               = [null_resource.sleep]
 }

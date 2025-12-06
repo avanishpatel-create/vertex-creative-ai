@@ -24,6 +24,12 @@ variable "region" {
   default     = "us-central1"
 }
 
+variable "location" {
+  description = "gemini location"
+  type = string
+  default = "global"
+}
+
 variable "use_lb" {
   description = "Run load balancer on HTTPS and provision managed certificate with provided `domain`."
   type        = bool
@@ -43,9 +49,9 @@ variable "initial_container_image" {
 }
 
 variable "model_id" {
-  description = "Veo model ID to use for video generation"
+  description = "Gemini model ID to use for analysis and text generation"
   type        = string
-  default     = "gemini-2.5-flash"
+  default     = "gemini-2.5-flash-preview-09-2025"
 }
 
 variable "veo_model_id" {
@@ -80,9 +86,28 @@ variable "enable_data_deletion" {
 
 variable "initial_user" {
   description = "Email address of initial user that will be granted access to Creative Studio in IAP"
+  type = string
+  nullable = true
+  default = null
+}
+
+variable "initial_users" {
+  description = "List of email addresses of initial users that will be granted access to Creative Studio"
+  type        = list(string)
+  default     = []
+}
+
+variable "iap_oauth_client_id" {
+  description = "The OAuth 2.0 client ID to be used by the IAP."
   type        = string
-  nullable    = true
-  default     = null
+  default     = ""
+}
+
+variable "iap_oauth_client_secret" {
+  description = "The OAuth 2.0 client secret to be used by the IAP."
+  type        = string
+  sensitive   = true
+  default     = ""
 }
 
 variable "allow_local_domain_cors_requests" {
@@ -95,4 +120,10 @@ variable "sleep_time" {
   description = "Amount of time to wait post service API enablement to allow for eventual consistency to trickly through GCP."
   type        = number
   default     = 45
+}
+
+variable "use_media_proxy" {
+  description = "Enable media proxy for GCS assets"
+  type        = bool
+  default     = false
 }
